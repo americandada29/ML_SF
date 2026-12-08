@@ -1,0 +1,144 @@
+import torch
+from torch import nn
+from torch.nn.functional import normalize
+from torch.utils.data import DataLoader, TensorDataset
+from torch_geometric.nn import GCNConv, EdgeConv
+from torch_geometric.nn.models import GCN
+import numpy as np
+import matplotlib.pyplot as plt
+from pythtb.lattice import Lattice
+import numpy as np
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# def triangular_edges(L):
+#     edges = []
+#     for y in range(L):
+#         for x in range(L):
+#             i = y * L + x
+#             for dx, dy in [(1, 0), (0, 1), (1, -1)]:
+#                 j = ((y + dy) % L) * L + (x + dx) % L
+#                 edges.extend([(i, j), (j, i)])
+#     return torch.tensor(edges, dtype=torch.long).T.contiguous()
+
+# def heisenberg_energy(spins, edge_index, J=1.0):
+#     src, dst = edge_index
+#     return J * (spins[:, src] * spins[:, dst]).sum(dim=(1, 2)) / (2 * spins.size(1))
+
+def get_edges(lat, L, n_shell):
+    shells = lat.nn_bonds(n_shell)
+    edge_indices = []
+    for shell in shells:
+        edges = []
+        for bond in shell["bonds"]:
+            i, j = bond["i"], bond["j"]
+            dx, dy = bond["lattice_vector"]
+            for y in range(L):
+                for x in range(L):
+                    src = y * L + x
+                    dst = ((y + dy) % L) * L + (x + dx) % L
+                    edges.extend([(src, dst), (dst, src)])
+        edges = np.array(edges)
+        sort_inds = np.argsort(edges[:,0])
+        edges = edges[sort_inds]
+        edge_indices.append(torch.tensor(edges, dtype=torch.long).T.contiguous())
+    return edge_indices
+
+def heisenberg_energy(spins, edge_indices, Js):
+    N = spins.size(1)
+    return sum(J * (spins[:, src] * spins[:, dst]).sum(dim=(1, 2)) for (src, dst), J in zip(edge_indices, Js)) / (2 * N)
+
+
+### Custom GNN ###
+class GCN_custom(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv1 = GCNConv(3, 3, add_self_loops=False, normalize=False, bias=False)
+        self.conv2 = GCNConv(3, 3, add_self_loops=False, normalize=False, bias=False)
+        self.conv3 = GCNConv(3, 3, add_self_loops=False, normalize=False, bias=False)
+
+    def forward(self, spins, edge_indices):
+        h = self.conv1(spins, edge_indices[0]) + self.conv2(spins, edge_indices[1]) + self.conv3(spins, edge_indices[2])
+        return (spins * h).sum(dim=2).mean(dim=1)
+
+
+#### EdgeCNN #####
+class ProductEdgeConv(EdgeConv):
+    def message(self, x_i, x_j):
+        return self.nn(torch.cat((x_i, x_i * x_j), dim=-1))
+
+class EdgeEnergyNet(nn.Module):
+    def __init__(self, n_spin_comps, hidden=32):
+        super().__init__()
+        ### Need 2*n_spin_comps since we build [S_i, S_j-S_i] so doubles num of features here
+        self.conv1 = ProductEdgeConv(nn.Sequential(nn.Linear(2*n_spin_comps, hidden), 
+                                            nn.SiLU(), 
+                                            nn.Linear(hidden, hidden)),
+                                            aggr="add")
+        self.conv2 = ProductEdgeConv(nn.Sequential(nn.Linear(2 * hidden, hidden), 
+                                            nn.SiLU(), 
+                                            nn.Linear(hidden, hidden)),
+                                            aggr="add")
+        self.energy = nn.Linear(hidden, 1)
+
+    def forward(self, x, edges):
+        h = self.conv1(x, edges[0])
+        h2 = self.conv2(h, edges[0])
+        h = h + h2
+        return self.energy(h).squeeze(-1).mean(dim=-1)
+
+model = EdgeEnergyNet(3, hidden=8)
+# model = GCN_custom()
+model.load_state_dict(torch.load("models/enn_L=4.pth", weights_only=True))
+# model.load_state_dict(torch.load("models/gcn_L=4.pth", weights_only=True))
+model.eval()
+
+
+### Define some variables ###
+L = 16
+J1, J2, J3 = 1.0, -0.5, 0.2
+N = 1000
+epochs = 100
+num_NN = 3
+
+
+### Use pythtb to get edge list ###
+lat_vecs = [[1,0],[1/2, np.sqrt(3)/2]]
+orb_vecs = [[0,0]]
+lattice = Lattice(lat_vecs, orb_vecs, periodic_dirs="all")
+edges = get_edges(lattice, L, num_NN)
+edge_index = edges[0]
+
+### Generate energies and spin for training ###s
+spins = normalize(torch.randn(N, L*L, 3), dim=2)
+energies = heisenberg_energy(spins, edges, Js=[J1,J2,J3])
+
+
+test_dataset = TensorDataset(spins, energies)
+test_loader = DataLoader(test_dataset, batch_size=256)
+
+out_data = np.zeros((N, 2))
+count = 0
+for x, y in test_loader:
+    ### For GCN #####
+    # neighbors = model(x, edge_index)
+    # pred_e = (x * neighbors).sum(dim=2).mean(dim=1)
+
+    ### For ECN or GCN_custom #####
+    pred_e = model(x, edges)
+
+    out_data[count:count+pred_e.size(0),0] = y.detach().cpu().numpy()
+    out_data[count:count+pred_e.size(0),1] = pred_e.detach().cpu().numpy()
+    count+= pred_e.size(0)
+
+
+fig, axs = plt.subplots(2)
+axs[0].scatter(out_data[:,0], out_data[:,1], s=2, c="red")
+
+fixed_point = np.array([np.amin(out_data), np.amax(out_data)])
+axs[0].plot(fixed_point, fixed_point, c="black", linestyle="--")
+axs[0].set_xlabel("Act")
+axs[0].set_ylabel("Pred")
+
+axs[1].hist(out_data[:,0] - out_data[:,1], bins=100)
+plt.show()
