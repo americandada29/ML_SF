@@ -12,8 +12,18 @@ from torch_geometric.utils import scatter
 import numpy as np
 from itertools import combinations
 
+def get_node_pos(lat, L):
+    poses = []
+    for i in range(L):
+        for j in range(L):
+            x = lat.lat_vecs[0]*j
+            y = lat.lat_vecs[1]*i 
+            poses.append(x+y)
+    return np.array(poses)
+
 def get_triangles(L):
     triangles = []
+    offsets = []
     for y in range(L):
         for x in range(L):
             i = y * L + x
@@ -21,7 +31,8 @@ def get_triangles(L):
             k = ((y + 1) % L) * L + x
             jk = ((y + 1) % L) * L + (x + 1) % L
             triangles.extend([[i, k, j], [j, k, jk]])
-    return torch.tensor(triangles, dtype=torch.long)
+            offsets.extend([[(0,0),(0,1),(1,0)],[(0,0),(-1,1),(0,1)]])
+    return torch.tensor(triangles, dtype=torch.long), np.array(offsets)
 
 def get_edges(lat, L, n_shell):
     shells = lat.nn_bonds(n_shell)
@@ -45,12 +56,16 @@ def get_edges(lat, L, n_shell):
 def get_rhombi(L):
     directions = [(1, 0), (0, 1), (1, -1)]
     rhombi = []
+    all_offsets = []
     for y in range(L):
         for x in range(L):
             for (ax, ay), (bx, by) in combinations(directions, 2):
                 offsets = [(0, 0), (ax, ay), (ax+bx, ay+by), (bx, by)]
                 rhombi.append([((y+dy)%L)*L+(x+dx)%L for dx, dy in offsets])
-    return torch.tensor(rhombi, dtype=torch.long)
+                all_offsets.append(offsets)
+                ### Check which indices are periodically offset ###
+                
+    return torch.tensor(rhombi, dtype=torch.long), np.array(all_offsets)
 
 def shape_edges(shapes):
     side_to_shapes = {}
@@ -64,6 +79,100 @@ def shape_edges(shapes):
         for i, j in combinations(owners, 2):
             edges.update([(i, j), (j, i)])
     return torch.tensor(sorted(edges), dtype=torch.long).reshape(-1, 2).T.contiguous()
+
+def get_rhom_graph(rhom_inds, rhom_offsets, lat, L):
+    poses = get_node_pos(lat, L)
+    rhom_poses = []
+    for r in range(len(rhom_inds)):
+        rpos = np.zeros(2)
+        rorg = poses[rhom_inds[r,0]]
+        for o in rhom_offsets[r]:
+            off = o[0]*lat.lat_vecs[0] + o[1]*lat.lat_vecs[1]
+            rprime = rorg + off 
+            rpos = rpos + rprime 
+        rpos /= 4
+        rhom_poses.append(rpos)
+
+    rhom_poses = np.array(rhom_poses)
+    rhom_lat = np.array([L*lat.lat_vecs[0], L*lat.lat_vecs[1]])
+    # rhom_lat = lat.lat_vecs
+    # plt.scatter(rhom_poses[:,0], rhom_poses[:,1], marker="x", c="black")
+    # plt.scatter(poses[:,0], poses[:,1], marker="o", c="blue")
+    # for i in range(len(rhom_poses)):
+    #     plt.text(rhom_poses[i,0], rhom_poses[i,1], s=str(i), zorder=10, c="red")
+    # plt.plot([0, rhom_lat[0][0]], [0,rhom_lat[0][1]], c="black")
+    # plt.plot([0, rhom_lat[1][0]], [0,rhom_lat[1][1]], c="black")
+    # plt.plot([rhom_lat[0][0], rhom_lat[0][0] + rhom_lat[1][0]], [rhom_lat[0][1], rhom_lat[0][1]+rhom_lat[1][1]], c="black")
+    # plt.show()
+    # exit()
+
+
+
+    frac_rhom_poses = np.around(rhom_poses@np.linalg.inv(rhom_lat), decimals=7)
+    graph = [[], []]
+    for i in range(len(frac_rhom_poses)):
+        for j in range(len(frac_rhom_poses)):
+            if i == j:
+                continue
+            delta = frac_rhom_poses[i] - frac_rhom_poses[j]
+            delta -= np.round(delta)
+            dist = np.linalg.norm(delta @ rhom_lat)
+            if dist < 0.6:
+                graph[0].append(i)
+                graph[1].append(j)
+    graph = np.array(graph)
+    inds = np.argsort(graph[0])
+    graph = graph[:,inds]
+
+    return rhom_poses, torch.from_numpy(graph)
+
+def get_tri_graph(tri_inds, tri_offsets, lat, L):
+    poses = get_node_pos(lat, L)
+    tri_poses = []
+    for r in range(len(tri_inds)):
+        rpos = np.zeros(2)
+        rorg = poses[tri_inds[r,0]]
+        for o in tri_offsets[r]:
+            off = o[0]*lat.lat_vecs[0] + o[1]*lat.lat_vecs[1]
+            rprime = rorg + off 
+            rpos = rpos + rprime 
+        rpos /= 3
+        tri_poses.append(rpos)
+
+    tri_poses = np.array(tri_poses)
+    tri_lat = np.array([L*lat.lat_vecs[0], L*lat.lat_vecs[1]])
+    # plt.scatter(tri_poses[:,0], tri_poses[:,1], marker="x", c="black")
+    # plt.scatter(poses[:,0], poses[:,1], marker="o", c="blue")
+    # for i in range(len(tri_poses)):
+    #     plt.text(tri_poses[i,0], tri_poses[i,1], s=str(i), zorder=10, c="red")
+    # plt.plot([0, tri_lat[0][0]], [0,tri_lat[0][1]], c="black")
+    # plt.plot([0, tri_lat[1][0]], [0,tri_lat[1][1]], c="black")
+    # plt.plot([tri_lat[0][0], tri_lat[0][0] + tri_lat[1][0]], [tri_lat[0][1], tri_lat[0][1]+tri_lat[1][1]], c="black")
+    # plt.show()
+    # exit()
+
+
+    frac_tri_poses = np.around(tri_poses@np.linalg.inv(tri_lat), decimals=7)
+    graph = [[], []]
+    dists = []
+    for i in range(len(frac_tri_poses)):
+        for j in range(len(frac_tri_poses)):
+            if i == j:
+                continue
+            delta = frac_tri_poses[i] - frac_tri_poses[j]
+            delta -= np.round(delta)
+            dist = np.linalg.norm(delta @ tri_lat)
+            if dist not in dists:
+                dists.append(dist)
+            if dist < 0.6:
+                graph[0].append(i)
+                graph[1].append(j)
+    graph = np.array(graph)
+    inds = np.argsort(graph[0])
+    graph = graph[:,inds]
+
+    return tri_poses, torch.from_numpy(graph)
+
 
 def shape_features(spins, shapes):
     corners = spins[:, shapes]

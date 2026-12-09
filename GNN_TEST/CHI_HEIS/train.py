@@ -176,7 +176,7 @@ ntrainper = 0.5
 N_train = int(N*ntrainper)
 epochs = 100
 num_NN = 1
-model_choice = "gnn"
+model_choice = "chern_gnn"
 
 Js = [J1]
 for _ in range(num_NN-1):

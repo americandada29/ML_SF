@@ -3,6 +3,7 @@ from torch import nn
 from torch.nn.functional import normalize
 from torch.utils.data import DataLoader, TensorDataset
 from torch_geometric.nn import GCNConv, EdgeConv
+from torch_geometric.nn.pool import global_add_pool
 from torch_geometric.nn.models import GCN
 import numpy as np
 import matplotlib.pyplot as plt
@@ -24,25 +25,68 @@ class GCN_custom(nn.Module):
         h = 0 
         for i in range(self.nn_int):
             h += self.convs[i](spins, edge_indices[i])
-        out = (spins * h).sum(dim=2).mean(dim=1)
         out = (spins*h).sum(dim=2).mean(dim=1)
         return self.output_nn(out.unsqueeze(-1)).squeeze(-1)
 
+# class ShapeGNN(nn.Module):
+#     def __init__(self, hidden=16):
+#         super().__init__()
+#         self.conv1 = nn.ModuleList(GCNConv(width, hidden) for width in (3, 3, 6))
+#         self.conv2 = nn.ModuleList(GCNConv(hidden, hidden) for _ in range(3))
+#         self.readout = nn.ModuleList(nn.Linear(hidden, 1) for _ in range(3))
+
+#     def forward(self, spins, triangles, rhombi, graphs):
+#         features = [spins, shape_features(spins, triangles), shape_features(spins, rhombi)]
+#         energy = 0
+#         for x, edge_index, conv1, conv2, readout in zip(features, graphs, self.conv1, self.conv2, self.readout):
+#             x = conv1(x, edge_index).tanh()
+#             x = conv2(x, edge_index).tanh()
+#             energy = energy+readout(x).squeeze(-1).sum(dim=1)
+#         return energy
+
+
 class ShapeGNN(nn.Module):
-    def __init__(self, hidden=16):
+    def __init__(self, hidden=16, mp_layers=2):
         super().__init__()
-        self.conv1 = nn.ModuleList(GCNConv(width, hidden) for width in (3, 3, 6))
-        self.conv2 = nn.ModuleList(GCNConv(hidden, hidden) for _ in range(3))
-        self.readout = nn.ModuleList(nn.Linear(hidden, 1) for _ in range(3))
+        # self.conv1 = nn.ModuleList(GCNConv(width, hidden) for width in (3, 3, 6))
+        # self.conv2 = nn.ModuleList(GCNConv(hidden, hidden) for _ in range(3))
+        # self.readout = nn.ModuleList(nn.Linear(hidden, 1) for _ in range(3))
+
+        self.mp_layers = mp_layers
+        zero_order_sizes = [3]
+        first_order_sizes = [3]
+        second_order_sizes = [6]
+        for _ in range(mp_layers-1):
+            zero_order_sizes.append(hidden)
+            first_order_sizes.append(hidden)
+            second_order_sizes.append(hidden)
+        zero_order_sizes.append(1)
+        first_order_sizes.append(1)
+        second_order_sizes.append(1)
+
+        self.zeroth_order_conv = nn.ModuleList(GCNConv(vin, vout) for vin, vout in zip(zero_order_sizes[:-1], zero_order_sizes[1:]))
+        self.first_order_conv = nn.ModuleList(GCNConv(vin, vout) for vin, vout in zip(first_order_sizes[:-1], first_order_sizes[1:]))
+        self.second_order_conv = nn.ModuleList(GCNConv(vin, vout) for vin, vout in zip(second_order_sizes[:-1], second_order_sizes[1:]))
+        self.convs = [self.zeroth_order_conv, self.first_order_conv, self.second_order_conv]
+
+
+        # self.readout = nn.Sequential(nn.Linear(3, 2), nn.Tanh(), nn.Linear(2, 1, bias=True))
+        self.readout = nn.Linear(3, 1)
+
+
 
     def forward(self, spins, triangles, rhombi, graphs):
         features = [spins, shape_features(spins, triangles), shape_features(spins, rhombi)]
-        energy = 0
-        for x, edge_index, conv1, conv2, readout in zip(features, graphs, self.conv1, self.conv2, self.readout):
-            x = conv1(x, edge_index).tanh()
-            x = conv2(x, edge_index).tanh()
-            energy = energy+readout(x).squeeze(-1).sum(dim=1)
+        out = []
+        for x, edge_index, conv in zip(features, graphs, self.convs):
+            for l in range(self.mp_layers):
+                x = conv[l](x, edge_index)
+            x = torch.mean(x, dim=(1,2)).unsqueeze(-1)
+            out.append(x)
+        out = torch.cat(out, dim=1)
+        energy = self.readout(out).squeeze(-1)
         return energy
+
 
 
 class ShapeGNN_ORDER(nn.Module):
