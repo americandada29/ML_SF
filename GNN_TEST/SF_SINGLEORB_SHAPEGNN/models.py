@@ -44,6 +44,72 @@ class ShapeGNN(nn.Module):
             energy = energy+readout(x).squeeze(-1).sum(dim=1)
         return energy
 
+
+class ShapeGNN_ORDER(nn.Module):
+    def __init__(self, shapes, max_order, hidden=16):
+        super().__init__()
+        self.max_order = max_order
+        self.spin_mean = SimpleConv(aggr="mean", node_dim=1)
+
+        widths = [1]
+        for k in range(1, max_order+1):
+            n_corners = shapes[k].size(1)
+            widths.append(n_corners*(n_corners-1)//2)
+
+        self.conv1 = nn.ModuleList(GCNConv(width, hidden) for width in widths)
+        self.conv2 = nn.ModuleList(GCNConv(hidden, hidden) for _ in widths)
+        self.readout = nn.ModuleList(nn.Linear(hidden, 1) for _ in widths)
+
+    def forward(self, spins, shapes, graphs, order=None):
+        if order is None:
+            order = self.max_order
+        if not 0 <= order <= self.max_order:
+            raise ValueError("order must be between 0 and max_order")
+
+        energy = 0
+        for k in range(order+1):
+            edge_index = graphs[k]
+            if k == 0:
+                neighbors = self.spin_mean(spins, edge_index)
+                x = (spins*neighbors).sum(dim=-1, keepdim=True)
+            else:
+                corners = shapes[k]
+                i, j = torch.triu_indices(corners.size(1), corners.size(1), offset=1, device=spins.device)
+                valid = (corners[:, i] >= 0)&(corners[:, j] >= 0)
+                S = spins[:, corners.clamp_min(0)]
+                x = (S[:, :, i]*S[:, :, j]).sum(dim=-1)*valid
+
+            x = self.conv1[k](x, edge_index).tanh()
+            x = self.conv2[k](x, edge_index).tanh()
+            energy = energy+self.readout[k](x).squeeze(-1).sum(dim=1)
+
+        return energy
+# Use like
+# triangles = get_triangles(L)
+# rhombi = get_rhombi(L)
+
+# shapes = [None, triangles, rhombi]
+# graphs = [edges[0], shape_edges(triangles), shape_edges(rhombi)]
+
+# model = ShapeGNN(shapes, max_order=2)
+# train_dataset = TensorDataset(spins[:N_train], energies[:N_train], forces[:N_train])
+# train_loader = DataLoader(train_dataset, batch_size=128, shuffle=True)
+# for x, energy_ref, force_ref in train_loader:
+#     opt.zero_grad()
+#     x = x.detach().requires_grad_(True)
+
+#     pred_E = model(x, shapes, graphs, order=2)
+#     pred_force = torch.autograd.grad(pred_E.sum(), x, create_graph=True)[0]
+
+#     energy_loss = nn.functional.mse_loss(pred_E, energy_ref)
+#     force_loss = nn.functional.mse_loss(pred_force, force_ref)
+#     loss = energy_loss+lambda_force*force_loss
+
+#     loss.backward()
+#     opt.step()
+################
+
+
 #### EdgeCNN #####
 class ProductEdgeConv(EdgeConv):
     def message(self, x_i, x_j):

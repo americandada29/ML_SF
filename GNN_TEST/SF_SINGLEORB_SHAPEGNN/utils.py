@@ -70,6 +70,28 @@ def shape_features(spins, shapes):
     i, j = torch.triu_indices(shapes.size(1), shapes.size(1), offset=1, device=spins.device)
     return (corners[:, :, i]*corners[:, :, j]).sum(dim=-1)
 
+def get_shape_clusters(triangles, max_order):
+    neighbors = [set() for _ in range(len(triangles))]
+    for i, j in shape_edges(triangles).T.tolist():
+        neighbors[i].add(j)
+
+    clusters = {(i,) for i in range(len(triangles))}
+    orders = {}
+    for order in range(1, max_order+1):
+        orders[order] = sorted(clusters)
+        if order == max_order:
+            break
+
+        grown = set()
+        for cluster in clusters:
+            for i in cluster:
+                for j in neighbors[i]:
+                    if j not in cluster:
+                        grown.add(tuple(sorted((*cluster, j))))
+        clusters = grown
+
+    return orders
+
 ### Only works for triangular lattice if L>=3###
 def sf_energy(spins, t, J, mu, return_n_elec=False):
     N = spins.size(1)
