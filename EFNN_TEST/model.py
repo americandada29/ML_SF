@@ -54,3 +54,48 @@ def energy(spins, t=1.0, J=16.0, mu=-8.3, T=0.1):
     H = np.block([[up, flip], [flip.conj().T,down]])
     eigenvalues = np.linalg.eigvalsh(H)
     return -T * np.logaddexp(0, -eigenvalues/T).sum()
+
+
+def energy_torch(spins, t=1.0, J=16.0, mu=-8.3, T=0.1):
+    N = int(spins.shape[-2]**0.5)
+    sites = torch.arange(N*N, device=spins.device).reshape(N, N)
+    dtype = torch.complex128 if spins.dtype == torch.float64 else torch.complex64
+    hopping = torch.zeros((N*N, N*N), device=spins.device, dtype=dtype)
+    for axis in (0, 1):
+        neighbors = torch.roll(sites, -1, dims=axis).flatten()
+        hopping[sites.flatten(), neighbors] = -t
+        hopping[neighbors, sites.flatten()] = -t
+
+    x, y, z = spins.unbind(dim=-1)
+    up = hopping + torch.diag_embed(-mu - J*z/2)
+    down = hopping + torch.diag_embed(-mu + J*z/2)
+    flip = torch.diag_embed(-J*(x-1j*y)/2)
+    H = torch.cat((torch.cat((up, flip), dim=-1), torch.cat((flip.conj().transpose(-2, -1), down), dim=-1)), dim=-2)
+    eigenvalues = torch.linalg.eigvalsh(H)
+    return -T * torch.nn.functional.softplus(-eigenvalues/T).sum(dim=-1)
+
+
+def energy_forces_torch(spins, t=1.0, J=16.0, mu=-8.3, T=0.1):
+    keep_graph = spins.requires_grad
+    if not keep_graph:
+        spins = spins.detach().requires_grad_(True)
+    N = int(spins.shape[-2]**0.5)
+    sites = torch.arange(N*N, device=spins.device).reshape(N, N)
+    dtype = torch.complex128 if spins.dtype == torch.float64 else torch.complex64
+    hopping = torch.zeros((N*N, N*N), device=spins.device, dtype=dtype)
+    for axis in (0, 1):
+        neighbors = torch.roll(sites, -1, dims=axis).flatten()
+        hopping[sites.flatten(), neighbors] = -t
+        hopping[neighbors, sites.flatten()] = -t
+
+    x, y, z = spins.unbind(dim=-1)
+    up = hopping + torch.diag_embed(-mu - J*z/2)
+    down = hopping + torch.diag_embed(-mu + J*z/2)
+    flip = torch.diag_embed(-J*(x-1j*y)/2)
+    H = torch.cat((torch.cat((up, flip), dim=-1), torch.cat((flip.conj().transpose(-2, -1), down), dim=-1)), dim=-2)
+    eigenvalues = torch.linalg.eigvalsh(H)
+    energy = -T*torch.nn.functional.softplus(-eigenvalues/T).sum(dim=-1)
+    dE_dS = torch.autograd.grad(energy.sum(), spins, retain_graph=keep_graph)[0]
+    if not keep_graph:
+        energy = energy.detach()
+    return energy, dE_dS

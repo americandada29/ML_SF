@@ -60,9 +60,12 @@ class ShapeGNN(nn.Module):
             zero_order_sizes.append(hidden)
             first_order_sizes.append(hidden)
             second_order_sizes.append(hidden)
-        zero_order_sizes.append(1)
-        first_order_sizes.append(1)
-        second_order_sizes.append(1)
+        #zero_order_sizes.append(1)
+        #first_order_sizes.append(1)
+        #second_order_sizes.append(1)
+        zero_order_sizes.append(6)
+        first_order_sizes.append(6)
+        second_order_sizes.append(6)
 
         self.zeroth_order_conv = nn.ModuleList(GCNConv(vin, vout) for vin, vout in zip(zero_order_sizes[:-1], zero_order_sizes[1:]))
         self.first_order_conv = nn.ModuleList(GCNConv(vin, vout) for vin, vout in zip(first_order_sizes[:-1], first_order_sizes[1:]))
@@ -71,7 +74,8 @@ class ShapeGNN(nn.Module):
 
 
         # self.readout = nn.Sequential(nn.Linear(3, 2), nn.Tanh(), nn.Linear(2, 1, bias=True))
-        self.readout = nn.Linear(3, 1)
+        # self.readout = nn.Linear(3, 1)
+        self.readout = nn.Linear(18, 1, bias=True)
 
 
 
@@ -81,7 +85,10 @@ class ShapeGNN(nn.Module):
         for x, edge_index, conv in zip(features, graphs, self.convs):
             for l in range(self.mp_layers):
                 x = conv[l](x, edge_index)
-            x = torch.mean(x, dim=(1,2)).unsqueeze(-1)
+
+            ### We can also just average over all shapes ###
+            x = torch.mean(x, dim=(1))
+            # x = torch.mean(x, dim=(1,2)).unsqueeze(-1)
             out.append(x)
         out = torch.cat(out, dim=1)
         energy = self.readout(out).squeeze(-1)

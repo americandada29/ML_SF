@@ -39,6 +39,7 @@ lattice = Lattice(lat_vecs, orb_vecs, periodic_dirs="all")
 edges = get_edges(lattice, L, num_NN)
 tri_inds, tri_offsets = get_triangles(L)
 rhombi_inds, rhom_offsets = get_rhombi(L)
+
 # graphs = [edges[0], shape_edges(tri_inds), shape_edges(rhombi_inds)]
 
 
@@ -60,6 +61,20 @@ tri_poses, tri_graph = get_tri_graph(tri_inds, tri_offsets, lattice, L)
 ## Define first  order graph
 ### Lets visualize Rhombi graph ###
 rhom_poses, rhom_graph = get_rhom_graph(rhombi_inds, rhom_offsets, lattice, L)
+# print(rhom_graph)
+# for i in range(rhom_graph.shape[1]):
+#     if rhom_graph[0,i] == 12:
+#         start = rhom_poses[rhom_graph[0, i]]
+#         end = rhom_poses[rhom_graph[1,i]]
+#         plt.plot([start[0], end[0]], [start[1], end[1]], linestyle="--")
+# plt.show()
+# exit()
+
+
+## Define first  order graph
+### Lets visualize trapezoid graph ###
+trap_inds, trap_offsets = get_trapezoids(tri_inds, tri_graph, tri_poses, lattice, L)
+get_trap_graph(trap_inds, trap_offsets, lattice, L)
 # print(rhom_graph)
 # for i in range(rhom_graph.shape[1]):
 #     if rhom_graph[0,i] == 12:

@@ -67,6 +67,53 @@ def get_rhombi(L):
                 
     return torch.tensor(rhombi, dtype=torch.long), np.array(all_offsets)
 
+def get_trapezoids(tri_inds, tri_graph, tri_poses, lat, L):
+    trapezoids = []
+    all_offsets = []
+    tri_con_dict = {}
+    for i in range(tri_graph.shape[1]):
+        if tri_graph[0,i].item() in tri_con_dict:
+            tri_con_dict[tri_graph[0,i].item()].append(tri_graph[1,i].item())
+        else:
+            tri_con_dict[tri_graph[0,i].item()] = [tri_graph[1,i].item()]
+
+    Nsites = torch.max(tri_graph[0]).item()
+    tri_combos = []
+    trap_poses = []
+    for i in range(Nsites):
+        neighbors = tri_con_dict[i]
+        for n in neighbors:
+            second_neighbors = tri_con_dict[n]
+            for s in second_neighbors:
+                if i == s:
+                    continue
+                tri_combo = tuple(sorted([i, n, s]))
+                if tri_combo not in tri_combos:
+                    tri_combos.append(tri_combo)
+                    trap_pos = (tri_poses[i]+tri_poses[n] +tri_poses[s])/3
+                    trap_poses.append(trap_pos)
+    trap_poses = np.array(trap_poses)
+
+    trap_inds = []
+    for T in tri_combos:
+        tmp = []
+        for m in T:
+            tmp.extend(tri_inds[m].tolist())
+        trap_inds.append(list(set(tmp)))
+
+    # poses = get_node_pos(lat, L)
+    # plt.scatter(trap_poses[:,0], trap_poses[:,1], marker="x", c="black")
+    # plt.scatter(poses[:,0], poses[:,1], marker="o", c="blue")
+    # for i in range(len(trap_poses)):
+    #     plt.text(trap_poses[i,0], trap_poses[i,1], s=str(i), zorder=10, c="red")
+    # # plt.plot([0, tri_lat[0][0]], [0,tri_lat[0][1]], c="black")
+    # # plt.plot([0, tri_lat[1][0]], [0,tri_lat[1][1]], c="black")
+    # # plt.plot([tri_lat[0][0], tri_lat[0][0] + tri_lat[1][0]], [tri_lat[0][1], tri_lat[0][1]+tri_lat[1][1]], c="black")
+    # plt.show()
+    # exit()
+
+    return torch.tensor(trap_inds, dtype=torch.long)
+
 def shape_edges(shapes):
     side_to_shapes = {}
     for shape_id, corners in enumerate(shapes.tolist()):
@@ -173,6 +220,54 @@ def get_tri_graph(tri_inds, tri_offsets, lat, L):
 
     return tri_poses, torch.from_numpy(graph)
 
+def get_trap_graph(trap_inds, trap_offsets, lat, L):
+    print(trap_inds)
+    exit()
+    poses = get_node_pos(lat, L)
+    trap_poses = []
+    for r in range(len(trap_inds)):
+        rpos = np.zeros(2)
+        rorg = poses[trap_inds[r,0]]
+        for o in trap_offsets[r]:
+            off = o[0]*lat.lat_vecs[0] + o[1]*lat.lat_vecs[1]
+            rprime = rorg + off 
+            rpos = rpos + rprime 
+        rpos /= 5
+        trap_poses.append(rpos)
+
+    trap_poses = np.array(trap_poses)
+    trap_lat = np.array([L*lat.lat_vecs[0], L*lat.lat_vecs[1]])
+    trap_lat = lat.lat_vecs
+    plt.scatter(trap_poses[:,0], trap_poses[:,1], marker="x", c="black")
+    plt.scatter(poses[:,0], poses[:,1], marker="o", c="blue")
+    for i in range(len(trap_poses)):
+        plt.text(trap_poses[i,0], trap_poses[i,1], s=str(i), zorder=10, c="red")
+    plt.plot([0, trap_lat[0][0]], [0,trap_lat[0][1]], c="black")
+    plt.plot([0, trap_lat[1][0]], [0,trap_lat[1][1]], c="black")
+    plt.plot([trap_lat[0][0], trap_lat[0][0] + trap_lat[1][0]], [trap_lat[0][1], trap_lat[0][1]+trap_lat[1][1]], c="black")
+    plt.show()
+    exit()
+
+
+
+    frac_trap_poses = np.around(trap_poses@np.linalg.inv(trap_lat), decimals=7)
+    graph = [[], []]
+    for i in range(len(frac_trap_poses)):
+        for j in range(len(frac_trap_poses)):
+            if i == j:
+                continue
+            delta = frac_trap_poses[i] - frac_trap_poses[j]
+            delta -= np.round(delta)
+            dist = np.linalg.norm(delta @ trap_lat)
+            if dist < 0.6:
+                graph[0].append(i)
+                graph[1].append(j)
+    graph = np.array(graph)
+    inds = np.argsort(graph[0])
+    graph = graph[:,inds]
+
+    return trap_poses, torch.from_numpy(graph)
+
 
 def shape_features(spins, shapes):
     corners = spins[:, shapes]
@@ -257,7 +352,11 @@ def sf_energy_and_forces(spins, t, J, mu, return_n_elec=False):
 
     eigenvalues = torch.linalg.eigvalsh(H_mu)
     occupied = eigenvalues < 0
-    energy = (eigenvalues*occupied).sum(dim=1)
+    ## Grand potential 
+    # energy = (eigenvalues*occupied).sum(dim=1)
+    ## Free energy 
+    T = 0.1
+    energy = -T*torch.nn.functional.softplus(-eigenvalues/T).sum(dim=1)
     dE_dS = torch.autograd.grad(energy.sum(), spins, retain_graph=keep_graph)[0]
 
     if not keep_graph:
